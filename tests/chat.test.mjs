@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,writeFileSync} from 'node:fs';
+import worker from '../worker/index.js';
+const database=new DatabaseSync(':memory:');
+database.exec(readFileSync(new URL('../drizzle/0000_chat.sql',import.meta.url),'utf8'));
+const DB={prepare(sql){return {bind(...args){const st=database.prepare(sql);return {first:async()=>st.get(...args),all:async()=>({results:st.all(...args)}),run:async()=>st.run(...args)}}}}};
+async function call(path,method='GET',payload){const r=await worker.fetch(new Request('https://example.test'+path,{method,headers:{'Content-Type':'application/json'},body:payload===undefined?undefined:JSON.stringify(payload)}),{DB});return {status:r.status,data:await r.json()}}
+const html=await worker.fetch(new Request('https://example.test/'),{DB});
+assert.equal(html.status,200);const source=await html.text();assert.match(source,/ChitChat/);const script=source.match(/<script>([\s\S]+?)<\/script>/)[1];new Function(script);
+const created=await call('/api/rooms','POST',{title:'Test room'});assert.equal(created.status,201);const token=created.data.room.id;assert.match(token,/^[a-f0-9]{32}$/);
+const r='/api/rooms/'+token;assert.equal((await call(r)).data.room.title,'Test room');
+let history=await call(r+'/messages?after=0');assert.deepEqual(history.data.messages,[]);
+const alice='a'.repeat(32),bob='b'.repeat(32);
+assert.equal((await call(r+'/messages','POST',{sender_id:alice,sender_name:'Alice',body:'Hello Bob!'})).status,201);
+history=await call(r+'/messages?after=0');assert.equal(history.data.messages[0].body,'Hello Bob!');assert.equal(history.data.messages[0].sender_id,alice);
+const cursor=history.data.messages[0].id;
+assert.equal((await call(r+'/messages','POST',{sender_id:bob,sender_name:'Bob',body:'Hi Alice!'})).status,201);
+history=await call(r+'/messages?after='+cursor);assert.equal(history.data.messages.length,1);assert.equal(history.data.messages[0].body,'Hi Alice!');
+assert.equal((await call('/api/rooms/'+'f'.repeat(32))).status,404);
+assert.equal((await call(r+'/messages','POST',{sender_id:bob,sender_name:'Bob',body:'  '})).status,400);
+assert.equal((await call(r+'/messages','POST',{sender_id:bob,sender_name:'Bob',body:'x'.repeat(1001)})).status,400);
+assert.equal((await call(r+'/messages?after=abc')).status,400);
+const second=await call('/api/rooms','POST',{title:'Other room'});assert.notEqual(second.data.room.id,token);assert.deepEqual((await call('/api/rooms/'+second.data.room.id+'/messages')).data.messages,[]);
+assert.equal((await call(r+'/messages?after=0')).data.messages.length,2);
+console.log('PASS: HTML, room creation, two-way messages, cursor, separate room isolation, invalid room and empty/oversized message rejection.');
